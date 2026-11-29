@@ -837,12 +837,8 @@ const MorphPlugin: Plugin = async ({ directory, worktree, client }, options) => 
     } catch {}
   };
 
-  // Fall back to the `apiKey` plugin option (for desktop users who can't set
-  // env vars). Env var still takes precedence. Plugins are initialized while
-  // the host is still resolving its config, so this must come from the options
-  // the host hands us — never from client.config.get(), which deadlocks
-  // OpenCode/Kilo startup.
-  if (!MORPH_API_KEY && typeof options?.apiKey === "string" && options.apiKey) {
+  // The configured option beats a stale shell env key; read options, never client.config.get(), which deadlocks host startup.
+  if (typeof options?.apiKey === "string" && options.apiKey && options.apiKey !== MORPH_API_KEY) {
     MORPH_API_KEY = options.apiKey;
     initMorphClients();
   }

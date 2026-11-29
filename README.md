@@ -41,7 +41,7 @@ export MORPH_API_KEY="sk-..."
 Add this to your shell profile (`~/.zshrc`, `~/.bashrc`, etc.) so it persists.
 
 Alternatively (handy for desktop users who can't set env vars), pass the key
-as a plugin option in `opencode.json` — the `MORPH_API_KEY` env var takes precedence when both are set:
+as a plugin option in `opencode.json` — the option takes precedence over the `MORPH_API_KEY` env var when both are set:
 
 ```json
 {
