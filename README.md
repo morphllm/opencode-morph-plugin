@@ -73,6 +73,31 @@ Edit `~/.config/opencode/opencode.json`:
 }
 ```
 
+### OpenCode V2
+
+OpenCode V2 lists plugins under `plugins` and installs them itself, so step 2 is not needed:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["@morphllm/opencode-morph-plugin"]
+}
+```
+
+To pass the key in config instead of `MORPH_API_KEY`:
+
+```json
+{
+  "plugins": [
+    { "package": "@morphllm/opencode-morph-plugin", "options": { "apiKey": "sk-..." } }
+  ]
+}
+```
+
+V2 loads the package's `./server` export, which registers `morph_edit`, `warpgrep_codebase_search` and `warpgrep_github_search` and appends the Morph routing hints to the system prompt. The same export also carries the V1 plugin, so V1 hosts that prefer `./server` keep working, and the `.` entry is unchanged.
+
+Not available on V2 yet: [Compaction](#compaction) (including `/morph compact` and the `MORPH_COMPACT_*` settings) and the custom tool titles in the TUI. The title is returned as `metadata.title` instead. Plugin logs go to the server's stderr (`opencode --standalone --print-logs`), prefixed `[morph]`; set `MORPH_DEBUG=true` for per-turn WarpGrep logs.
+
 ### 4. Start OpenCode
 
 ```bash
@@ -195,6 +220,12 @@ To test locally with OpenCode, symlink the plugin:
 rm -rf ~/.config/opencode/node_modules/@morphllm/opencode-morph-plugin
 ln -s /path/to/this/repo ~/.config/opencode/node_modules/@morphllm/opencode-morph-plugin
 bun run build  # rebuild after changes
+```
+
+On OpenCode V2, point `plugins` at the checkout and rebuild after changes:
+
+```json
+{ "plugins": ["file:///path/to/this/repo"] }
 ```
 
 ## License

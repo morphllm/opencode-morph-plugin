@@ -6,7 +6,11 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/index.js",
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
+    }
   },
   "files": [
     "dist",
@@ -26,6 +30,7 @@
     "@opencode-ai/sdk": "^1.18.29"
   },
   "devDependencies": {
+    "@opencode/plugin": "2.2.0",
     "bun-types": "latest",
     "typescript": "^5.0.0"
   },

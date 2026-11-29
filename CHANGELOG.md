@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **OpenCode V2 support** via a `./server` package export. V2 rejected the V1 entry with `Plugin must export a default definition with an id and an effect or setup function`. The new entry registers `morph_edit`, `warpgrep_codebase_search` and `warpgrep_github_search` through `ctx.tool.transform` and appends the routing hints through the `session` `context` hook. Its default export also carries `server` (the V1 plugin), because V1 hosts prefer a `./server` export over `main`. The `.` entry is unchanged. Compaction and TUI tool titles are V1-only for now.
+
 ### Fixed
 
 - **Startup hang without `MORPH_API_KEY`** — plugin init awaited `client.config.get()` while OpenCode/Kilo were still resolving config, deadlocking startup ([#28](https://github.com/morphllm/opencode-morph-plugin/issues/28)). The config-file key is now read from plugin options, which the host passes at init: `"plugin": [["@morphllm/opencode-morph-plugin", { "apiKey": "sk-..." }]]`. The old top-level `"morph": { "apiKey" }` form never reached the plugin (OpenCode strips unknown keys) and makes Kilo reject the config file.

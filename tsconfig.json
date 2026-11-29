@@ -11,6 +11,6 @@
     "rootDir": ".",
     "types": ["bun-types"]
   },
-  "include": ["index.ts"],
+  "include": ["index.ts", "server.ts", "v2.ts"],
   "exclude": ["node_modules", "dist"]
 }
