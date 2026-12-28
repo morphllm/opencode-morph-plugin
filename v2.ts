@@ -89,6 +89,16 @@ export function adaptV1Plugin(id: string, v1: V1Plugin) {
       }
     });
 
+    const executeBefore = hooks["tool.execute.before"];
+    if (executeBefore) {
+      await ctx.tool.hook("execute.before", async (event) => {
+        if (typeof event.input !== "object" || event.input === null) return;
+        const output = { args: { ...event.input } };
+        await executeBefore({ tool: event.tool, sessionID: event.sessionID, callID: event.id }, output);
+        event.input = output.args;
+      });
+    }
+
     const systemTransform = hooks["experimental.chat.system.transform"];
     if (systemTransform) {
       await ctx.session.hook("context", async (request) => {

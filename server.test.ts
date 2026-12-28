@@ -27,6 +27,7 @@ async function loadV2WithEnv(env: Record<string, string | undefined>) {
 
 function makeV2Context(directory: string, options: Record<string, unknown> = {}) {
   const tools = new Map<string, any>();
+  const toolHooks = new Map<string, (input: any) => Promise<void> | void>();
   const sessionHooks = new Map<string, (input: any) => Promise<void> | void>();
   const registration = { dispose: async () => {} };
 
@@ -39,6 +40,10 @@ function makeV2Context(directory: string, options: Record<string, unknown> = {})
         callback({ add: (info: any) => tools.set(info.name, info) });
         return registration;
       },
+      hook: async (name: string, callback: (input: any) => Promise<void> | void) => {
+        toolHooks.set(name, callback);
+        return registration;
+      },
     },
     session: {
       hook: async (name: string, callback: (input: any) => Promise<void> | void) => {
@@ -48,7 +53,7 @@ function makeV2Context(directory: string, options: Record<string, unknown> = {})
     },
   };
 
-  return { context: context as any, tools, sessionHooks };
+  return { context: context as any, tools, toolHooks, sessionHooks };
 }
 
 function toolContext(agent = "build") {
@@ -110,6 +115,36 @@ describe("OpenCode V2 server entry", () => {
 
     const invalid = await edit.input["~standard"].validate({ target_filepath: "a.ts" });
     expect(invalid.issues?.length).toBeGreaterThan(0);
+  });
+
+  test("execute.before renames search term aliases so host validation passes", async () => {
+    const plugin = await loadV2WithEnv({ MORPH_API_KEY: "sk-test" });
+    const { context, tools, toolHooks } = makeV2Context("/tmp/morph-plugin");
+    await plugin.setup(context);
+
+    const run = async (tool: string, input: unknown) => {
+      const event = { tool, sessionID: "ses_1", id: "call_1", input };
+      await toolHooks.get("execute.before")!(event);
+      return event.input;
+    };
+
+    for (const alias of ["query", "search_string"]) {
+      const input = await run("warpgrep_codebase_search", { [alias]: "auth flow" });
+      expect(input).toEqual({ search_term: "auth flow" });
+      const checked = await tools.get("warpgrep_codebase_search").input["~standard"].validate(input);
+      expect(checked.issues).toBeUndefined();
+    }
+
+    expect(await run("warpgrep_github_search", { query: "retries", owner_repo: "axios/axios" })).toEqual({
+      search_term: "retries",
+      owner_repo: "axios/axios",
+    });
+    expect(await run("warpgrep_codebase_search", { search_term: "a", query: "b" })).toEqual({
+      search_term: "a",
+      query: "b",
+    });
+    expect(await run("grep", { query: "auth" })).toEqual({ query: "auth" });
+    expect(await run("warpgrep_codebase_search", undefined)).toBeUndefined();
   });
 
   test("feature flags drop tools on V2 as on V1", async () => {

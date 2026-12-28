@@ -528,6 +528,19 @@ Fallback: use \`grep\` + \`read\` for local code search.`;
   return parts.join("\n");
 }
 
+const WARPGREP_TOOLS = new Set(["warpgrep_codebase_search", "warpgrep_github_search"]);
+
+// `query` is what models reach for by habit; `search_string` is the name on Morph's MCP server.
+const SEARCH_TERM_ALIASES = ["query", "search_string"];
+
+function normalizeSearchTerm(args: Record<string, unknown>) {
+  if (args.search_term !== undefined) return;
+  const alias = SEARCH_TERM_ALIASES.find((name) => typeof args[name] === "string");
+  if (!alias) return;
+  args.search_term = args[alias];
+  delete args[alias];
+}
+
 type PublicRepoContextSearchArgs = {
   search_term: string;
   owner_repo?: string;
@@ -1269,6 +1282,11 @@ Get your API key at: https://morphllm.com/dashboard/api-keys`;
   // Build hooks object, conditionally including compaction hooks
   const hooks: Record<string, any> = {
     tool: tools,
+  };
+
+  // V2 validates after this hook; V1 never validates and only sees in-place changes.
+  hooks["tool.execute.before"] = async (input: any, output: any) => {
+    if (WARPGREP_TOOLS.has(input.tool)) normalizeSearchTerm(output.args);
   };
 
   hooks["tool.definition"] = async (input: any, output: any) => {
