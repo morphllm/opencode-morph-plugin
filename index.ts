@@ -76,7 +76,8 @@ const PLUGIN_VERSION = "2.0.0";
  * Matches `/morph compact`, `/morph-compact`, `/morph_compact` (case-insensitive)
  * at the start of a user message, optionally followed by extra args (ignored).
  */
-const MORPH_COMPACT_COMMAND_RE = /^\s*\/morph[\s_-]+compact\b.*$/i;
+const MORPH_COMPACT_COMMAND_RE =
+  /^\s*\/morph[ \t_-]+compact\b[^\r\n\u2028\u2029]*(?:\r?\n|[\u2028\u2029]|$)/i;
 
 /** Canonical marker string used for lazy edit placeholders */
 const EXISTING_CODE_MARKER = "// ... existing code ...";
@@ -1404,17 +1405,20 @@ Get your API key at: https://morphllm.com/dashboard/api-keys`;
       for (let i = 0; i < output.parts.length; i++) {
         const part = output.parts[i];
         if (part?.type !== "text" || typeof part.text !== "string") continue;
-        if (!MORPH_COMPACT_COMMAND_RE.test(part.text)) continue;
+        if (part.text.trim().length === 0) continue;
+        if (!MORPH_COMPACT_COMMAND_RE.test(part.text)) break;
         triggered = true;
-        const rest = part.text.replace(MORPH_COMPACT_COMMAND_RE, "").trimStart();
-        if (rest.length > 0) {
-          // Preserve any extra user text typed after the command on later lines.
+        const rest = part.text.replace(MORPH_COMPACT_COMMAND_RE, "");
+        if (rest.trim().length > 0) {
+          // Preserve any extra user text typed after the command on later lines
+          // without stripping meaningful leading indentation.
           part.text = rest;
         } else {
           // Mark for removal — keep silent placeholder only if removing would
           // leave zero text parts (some backends choke on empty user turns).
           stripIndex = i;
         }
+        break;
       }
       if (triggered && stripIndex >= 0) {
         const otherTextParts = output.parts.filter(
