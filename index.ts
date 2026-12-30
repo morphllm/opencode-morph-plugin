@@ -138,8 +138,29 @@ let modelContextTokens = 200_000;
 type CompactionState = {
   frozenMessages: { info: Message; parts: Part[] }[];
   compactedUpToIndex: number;
+  compactedPrefixKeys: string[];
   frozenChars: number;
 };
+
+function getCompactedPrefixKey(m: { info: Message; parts: Part[] }): string {
+  const parts = m.parts.map(serializePart).filter((s) => s.length > 0);
+  return JSON.stringify([m.info.id, m.info.role, parts]);
+}
+
+function hasValidCompactedPrefix(
+  messages: { info: Message; parts: Part[] }[],
+  state: CompactionState,
+): boolean {
+  if (messages.length < state.compactedUpToIndex + COMPACT_PRESERVE_RECENT) {
+    return false;
+  }
+  for (let i = 0; i < state.compactedPrefixKeys.length; i++) {
+    if (getCompactedPrefixKey(messages[i]!) !== state.compactedPrefixKeys[i]) {
+      return false;
+    }
+  }
+  return true;
+}
 const compactionStateBySession = new Map<string, CompactionState>();
 
 /**
@@ -1540,7 +1561,11 @@ Get your API key at: https://morphllm.com/dashboard/api-keys`;
       // session's state. (Native compaction above already ran if armed.)
       if (!sessionID) return;
 
-      const compactionState = compactionStateBySession.get(sessionID) ?? null;
+      let compactionState = compactionStateBySession.get(sessionID) ?? null;
+      if (compactionState && !hasValidCompactedPrefix(messages, compactionState)) {
+        compactionStateBySession.delete(sessionID);
+        compactionState = null;
+      }
       const forceCompact = forceCompactBySession.has(sessionID);
       if (forceCompact) forceCompactBySession.delete(sessionID);
 
@@ -1588,6 +1613,7 @@ Get your API key at: https://morphllm.com/dashboard/api-keys`;
         // Over threshold again — discard old frozen block, compact only the
         // uncompacted messages (never double-compact).
         if (uncompacted.length <= COMPACT_PRESERVE_RECENT) {
+          replaceMessages(output, [...compactionState.frozenMessages, ...uncompacted]);
           await log("debug", `Cannot re-compact: only ${uncompacted.length} uncompacted messages (need > ${COMPACT_PRESERVE_RECENT})`);
           return;
         }
@@ -1596,7 +1622,10 @@ Get your API key at: https://morphllm.com/dashboard/api-keys`;
         const recent = uncompacted.slice(-COMPACT_PRESERVE_RECENT);
 
         const compactInput = messagesToCompactInput(toCompact);
-        if (compactInput.length === 0) return;
+        if (compactInput.length === 0) {
+          replaceMessages(output, [...compactionState.frozenMessages, ...uncompacted]);
+          return;
+        }
 
         await log("info", `Re-compacting ${toCompact.length} messages (${estimateTotalChars(toCompact)} chars), keeping ${recent.length} recent...`);
 
@@ -1609,9 +1638,13 @@ Get your API key at: https://morphllm.com/dashboard/api-keys`;
 
           const frozen = buildCompactedMessages(toCompact, result);
           const frozenChars = estimateTotalChars(frozen);
+          const compactedUpToIndex = messages.length - recent.length;
           compactionStateBySession.set(sessionID, {
             frozenMessages: frozen,
-            compactedUpToIndex: messages.length - recent.length,
+            compactedUpToIndex,
+            compactedPrefixKeys: messages
+              .slice(0, compactedUpToIndex)
+              .map(getCompactedPrefixKey),
             frozenChars,
           });
           const beforeLen = messages.length;
@@ -1669,9 +1702,13 @@ Get your API key at: https://morphllm.com/dashboard/api-keys`;
 
         const frozen = buildCompactedMessages(toCompact, result);
         const frozenChars = estimateTotalChars(frozen);
+        const compactedUpToIndex = messages.length - recent.length;
         compactionStateBySession.set(sessionID, {
           frozenMessages: frozen,
-          compactedUpToIndex: messages.length - recent.length,
+          compactedUpToIndex,
+          compactedPrefixKeys: messages
+            .slice(0, compactedUpToIndex)
+            .map(getCompactedPrefixKey),
           frozenChars,
         });
         const beforeLen = messages.length;

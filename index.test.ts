@@ -1262,3 +1262,324 @@ describe("warpgrep_codebase_search result handling", () => {
     }
   });
 });
+
+describe("experimental.chat.messages.transform frozen block preservation", () => {
+  async function createCompactedSessionHooks(compactCalls: any[], preserveRecent = "2") {
+    const { default: MorphPlugin } = await importPluginWithEnv({
+      MORPH_API_KEY: "sk-test-key",
+      MORPH_COMPACT: "true",
+      MORPH_COMPACT_TOKEN_LIMIT: "10",
+      MORPH_COMPACT_PRESERVE_RECENT: preserveRecent,
+      MORPH_COMPACT_RATIO: undefined,
+      MORPH_COMPACT_CONTEXT_THRESHOLD: undefined,
+      MORPH_COMPACT_NATIVE: undefined,
+    });
+
+    const input = makePluginInput("/tmp/morph-frozen-preserve-test") as any;
+    input.client = {
+      app: { log: async () => {} },
+      tui: { showToast: async () => {} },
+    };
+
+    const hooks = await MorphPlugin(input);
+    const initialHistory = [
+      makeTextMsg("old-1", "user", "old context one ".repeat(6)),
+      makeTextMsg("old-2", "assistant", "old context two ".repeat(6)),
+      makeTextMsg("recent-1", "user", "recent turn one"),
+      makeTextMsg("recent-2", "assistant", "recent turn two"),
+    ];
+    const firstOutput = { messages: [...initialHistory] };
+    await hooks["experimental.chat.messages.transform"]?.({}, firstOutput as any);
+    expect(compactCalls).toHaveLength(1);
+    return { hooks, initialHistory, firstOutput };
+  }
+
+  test("preserves frozen compaction block when over threshold with too few uncompacted messages to re-compact", async () => {
+    const originalCompact = CompactClient.prototype.compact;
+    const compactCalls: any[] = [];
+    CompactClient.prototype.compact = async function (args: any) {
+      compactCalls.push(args);
+      return {
+        output: "frozen summary",
+        messages: [{ role: "user", content: "frozen summary" }],
+        usage: {
+          compression_ratio: 0.2,
+          processing_time_ms: 10,
+          input_tokens: 100,
+          output_tokens: 20,
+        },
+      } as any;
+    };
+
+    try {
+      const { hooks, initialHistory, firstOutput } = await createCompactedSessionHooks(compactCalls);
+      expect(firstOutput.messages).toHaveLength(3);
+      expect((firstOutput.messages[0]!.parts[0] as any).text).toContain("frozen summary");
+
+      // Uncompacted slice still has only 2 messages (<= COMPACT_PRESERVE_RECENT),
+      // but its size exceeds the 10-token (30-char) threshold so re-compaction is attempted and skipped.
+      const secondOutput = {
+        messages: [
+          initialHistory[0]!,
+          initialHistory[1]!,
+          makeTextMsg("recent-1", "user", "recent turn one ".repeat(10)),
+          initialHistory[3]!,
+        ],
+      };
+
+      await hooks["experimental.chat.messages.transform"]?.({}, secondOutput as any);
+
+      expect(compactCalls).toHaveLength(1);
+      expect(secondOutput.messages).toHaveLength(3);
+      expect((secondOutput.messages[0]!.parts[0] as any).text).toContain("frozen summary");
+      expect((secondOutput.messages[0]!.parts[0] as any).text).not.toContain("old context one");
+      expect(secondOutput.messages.map((m) => m.info.id)).not.toContain("old-2");
+    } finally {
+      CompactClient.prototype.compact = originalCompact;
+    }
+  });
+
+  test("preserves frozen compaction block when re-compaction candidate slice produces no compactable input", async () => {
+    const originalCompact = CompactClient.prototype.compact;
+    const compactCalls: any[] = [];
+    CompactClient.prototype.compact = async function (args: any) {
+      compactCalls.push(args);
+      return {
+        output: "frozen summary",
+        messages: [{ role: "user", content: "frozen summary" }],
+        usage: {
+          compression_ratio: 0.2,
+          processing_time_ms: 10,
+          input_tokens: 100,
+          output_tokens: 20,
+        },
+      } as any;
+    };
+
+    try {
+      const { hooks, initialHistory, firstOutput } = await createCompactedSessionHooks(compactCalls);
+      expect(firstOutput.messages).toHaveLength(3);
+
+      // Uncompacted slice has 3 messages (> COMPACT_PRESERVE_RECENT), so toCompact has 1 message,
+      // but that message has no compactable text parts (compactInput.length === 0).
+      const emptyPartMsg = {
+        info: {
+          id: "empty-uncompacted",
+          role: "assistant",
+          sessionID: "sess-1",
+        },
+        parts: [],
+      };
+      const secondOutput = {
+        messages: [
+          initialHistory[0]!,
+          initialHistory[1]!,
+          emptyPartMsg,
+          makeTextMsg("recent-2", "user", "recent turn two ".repeat(10)),
+          makeTextMsg("recent-3", "assistant", "recent turn three"),
+        ],
+      };
+
+      await hooks["experimental.chat.messages.transform"]?.({}, secondOutput as any);
+
+      expect(compactCalls).toHaveLength(1);
+      expect(secondOutput.messages).toHaveLength(4);
+      expect((secondOutput.messages[0]!.parts[0] as any).text).toContain("frozen summary");
+      expect((secondOutput.messages[0]!.parts[0] as any).text).not.toContain("old context one");
+      expect(secondOutput.messages.map((m) => m.info.id)).not.toContain("old-2");
+    } finally {
+      CompactClient.prototype.compact = originalCompact;
+    }
+  });
+
+  test("invalidates stale frozen state after session revert instead of resurrecting reverted prefix", async () => {
+    const originalCompact = CompactClient.prototype.compact;
+    const compactCalls: any[] = [];
+    CompactClient.prototype.compact = async function (args: any) {
+      compactCalls.push(args);
+      return {
+        output: "frozen summary ".repeat(4),
+        messages: [
+          { role: "user", content: "frozen-1 ".repeat(3) },
+          { role: "assistant", content: "frozen-2 ".repeat(3) },
+          { role: "user", content: "frozen-3 ".repeat(3) },
+          { role: "assistant", content: "frozen-4 ".repeat(3) },
+        ],
+        usage: {
+          compression_ratio: 0.4,
+          processing_time_ms: 10,
+          input_tokens: 100,
+          output_tokens: 40,
+        },
+      } as any;
+    };
+
+    try {
+      const { default: MorphPlugin } = await importPluginWithEnv({
+        MORPH_API_KEY: "sk-test-key",
+        MORPH_COMPACT: "true",
+        MORPH_COMPACT_TOKEN_LIMIT: "10",
+        MORPH_COMPACT_PRESERVE_RECENT: "1",
+        MORPH_COMPACT_RATIO: undefined,
+        MORPH_COMPACT_CONTEXT_THRESHOLD: undefined,
+        MORPH_COMPACT_NATIVE: undefined,
+      });
+
+      const input = makePluginInput("/tmp/morph-revert-test") as any;
+      input.client = {
+        app: { log: async () => {} },
+        tui: { showToast: async () => {} },
+      };
+
+      const hooks = await MorphPlugin(input);
+      const originalHistory = [
+        makeTextMsg("m1", "user", "hi"),
+        makeTextMsg("m2", "assistant", "ok"),
+        makeTextMsg("m3", "user", "reverted branch context ".repeat(4)),
+        makeTextMsg("m4", "assistant", "reverted branch reply ".repeat(4)),
+        makeTextMsg("m5", "user", "latest"),
+      ];
+
+      // Initial compaction freezes m1..m4 (compactedUpToIndex = 4) with frozenChars > 30
+      const firstOut = { messages: [...originalHistory] };
+      await hooks["experimental.chat.messages.transform"]?.({}, firstOut as any);
+      expect(compactCalls).toHaveLength(1);
+
+      // User reverts to [m1, m2] and submits a short replacement prompt (under threshold):
+      // stale frozen block (4 messages) must be cleared, preserving the replacement prompt.
+      const revertedOut = {
+        messages: [
+          originalHistory[0]!,
+          originalHistory[1]!,
+          makeTextMsg("m3-new", "user", "new prompt"),
+        ],
+      };
+      await hooks["experimental.chat.messages.transform"]?.({}, revertedOut as any);
+
+      expect(compactCalls).toHaveLength(1);
+      expect(revertedOut.messages.map((m) => m.info.id)).toEqual(["m1", "m2", "m3-new"]);
+      expect(JSON.stringify(revertedOut.messages)).not.toContain("frozen-1");
+      expect(JSON.stringify(revertedOut.messages)).toContain("new prompt");
+
+      // Also verify prefix mismatch at the same length (>= compactedUpToIndex) invalidates stale state.
+      const secondCompaction = { messages: [...originalHistory] };
+      await hooks["experimental.chat.messages.transform"]?.({}, secondCompaction as any);
+      expect(compactCalls).toHaveLength(2);
+
+      const replacedPrefixOut = {
+        messages: [
+          originalHistory[0]!,
+          originalHistory[1]!,
+          makeTextMsg("m3-alt", "user", "alt"),
+          makeTextMsg("m4-alt", "assistant", "ok"),
+          makeTextMsg("m5-alt", "user", "go"),
+        ],
+      };
+      await hooks["experimental.chat.messages.transform"]?.({}, replacedPrefixOut as any);
+      expect(compactCalls).toHaveLength(2);
+      expect(replacedPrefixOut.messages.map((m) => m.info.id)).toEqual([
+        "m1",
+        "m2",
+        "m3-alt",
+        "m4-alt",
+        "m5-alt",
+      ]);
+      expect(JSON.stringify(replacedPrefixOut.messages)).not.toContain("frozen-1");
+    } finally {
+      CompactClient.prototype.compact = originalCompact;
+    }
+  });
+
+  test("invalidates stale frozen state on part-boundary edits and reverts leaving fewer than preserveRecent uncompacted messages", async () => {
+    const originalCompact = CompactClient.prototype.compact;
+    const compactCalls: any[] = [];
+    CompactClient.prototype.compact = async function (args: any) {
+      compactCalls.push(args);
+      return {
+        output: "frozen summary",
+        messages: [{ role: "user", content: "frozen summary" }],
+        usage: {
+          compression_ratio: 0.2,
+          processing_time_ms: 10,
+          input_tokens: 100,
+          output_tokens: 20,
+        },
+      } as any;
+    };
+
+    try {
+      const { default: MorphPlugin } = await importPluginWithEnv({
+        MORPH_API_KEY: "sk-test-key",
+        MORPH_COMPACT: "true",
+        MORPH_COMPACT_TOKEN_LIMIT: "10",
+        MORPH_COMPACT_PRESERVE_RECENT: "3",
+        MORPH_COMPACT_RATIO: undefined,
+        MORPH_COMPACT_CONTEXT_THRESHOLD: undefined,
+        MORPH_COMPACT_NATIVE: undefined,
+      });
+
+      const input = makePluginInput("/tmp/morph-boundary-revert-test") as any;
+      input.client = {
+        app: { log: async () => {} },
+        tui: { showToast: async () => {} },
+      };
+
+      const hooks = await MorphPlugin(input);
+      const multipartMsg = (parts: string[]) => ({
+        info: { id: "u1", role: "user", sessionID: "sess-1" },
+        parts: parts.map((text) => ({ type: "text", text })),
+      });
+
+      const history = [
+        multipartMsg(["Title", "\n---", "Body ".repeat(8)]),
+        makeTextMsg("a1", "assistant", "reply one"),
+        makeTextMsg("u2", "user", "turn two"),
+        makeTextMsg("a2", "assistant", "reply two"),
+        makeTextMsg("u3", "user", "turn three"),
+        makeTextMsg("a3", "assistant", "reply three"),
+        makeTextMsg("u4", "user", "turn four"),
+      ];
+
+      // Compact [u1, a1, u2, a2] (compactedUpToIndex = 4), preserving [u3, a3, u4] (3 recent)
+      const firstOut = { messages: [...history] };
+      await hooks["experimental.chat.messages.transform"]?.({}, firstOut as any);
+      expect(compactCalls).toHaveLength(1);
+      expect(firstOut.messages).toHaveLength(4);
+
+      // Revert leaves only 1 message after compactedUpToIndex=4 (< preserveRecent=3):
+      // stale frozen block must be invalidated so fresh compaction preserves [u2, a2, u3-new].
+      const revertedShortSuffix = {
+        messages: [
+          history[0]!,
+          history[1]!,
+          history[2]!,
+          history[3]!,
+          makeTextMsg("u3-new", "user", "fresh replacement prompt"),
+        ],
+      };
+      await hooks["experimental.chat.messages.transform"]?.({}, revertedShortSuffix as any);
+      expect(compactCalls).toHaveLength(2);
+      expect(revertedShortSuffix.messages.slice(1).map((m) => m.info.id)).toEqual([
+        "u2",
+        "a2",
+        "u3-new",
+      ]);
+
+      // Now edit u1's text parts from ["Title", "\n---", "Body ..."] to ["Title", "", "---\nBody ..."]:
+      // the key must detect the part-boundary change rather than reusing the stale frozen block.
+      const editedPartBoundary = {
+        messages: [
+          multipartMsg(["Title", "", "---\n" + "Body ".repeat(8)]),
+          history[1]!,
+          history[2]!,
+          history[3]!,
+          makeTextMsg("u3-new", "user", "fresh replacement prompt"),
+        ],
+      };
+      await hooks["experimental.chat.messages.transform"]?.({}, editedPartBoundary as any);
+      expect(compactCalls).toHaveLength(3);
+    } finally {
+      CompactClient.prototype.compact = originalCompact;
+    }
+  });
+});
